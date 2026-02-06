@@ -1,9 +1,10 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Plus, X, Upload, Trash2 } from "lucide-react";
 
+import { ESTIMATION_CONSTANTS } from "@/config/constants";
 import { Button } from "@/components/ui/button";
 import {
   Form,
@@ -25,17 +26,19 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-// Estimation constants for shrimp farm calculations
-const ESTIMATION_CONSTANTS = {
-  stockingDensityPerM2: 40, // shrimp per m² (semi-intensive default)
-  stockingDensityPerKm2: 40_000_000, // 40 shrimp/m² × 1,000,000 m²/km²
-  avgHarvestWeightG: 22, // grams per shrimp
-  fcr: 1.5, // Feed Conversion Ratio
-  cultureDays: 120,
-  aerationHoursPerDay: 14,
-  hpPerKgBiomass: 450, // 1 HP per 450 kg shrimp
-  hpToKw: 0.75,
-  electricityOverhead: 0.15, // 15% overhead
+// Import estimation constants from config
+
+// Utility functions for form handling
+const createNumberInputChangeHandler = (
+  field: { onChange: (value: any) => void },
+  parseFunction: (value: string) => number = parseFloat
+) => (e: React.ChangeEvent<HTMLInputElement>) => {
+  const value = e.target.value;
+  field.onChange(value === '' ? 0 : parseFunction(value));
+};
+
+const formatNumber = (value: number | null | undefined): string => {
+  return value !== null && value !== undefined ? value.toLocaleString() : '';
 };
 
 // Calculation utilities
@@ -101,10 +104,19 @@ const shrimpFarmFormSchema = z.object({
 
 const shrimpValidationSchema = shrimpFarmFormSchema.superRefine((val, ctx) => {
   const totalPercentage = val.electricitySources.reduce((sum, source) => sum + source.percentageShare, 0);
+  
   if (totalPercentage > 100) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: `Total electricity percentage (${totalPercentage}%) exceeds 100%`,
+      path: ["electricitySources"],
+    });
+  }
+  
+  if (totalPercentage < 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `Total electricity percentage (${totalPercentage}%) must equal exactly 100% for accurate CO2 calculations`,
       path: ["electricitySources"],
     });
   }
@@ -137,16 +149,40 @@ export default function ShrimpFarmCO2Form() {
     totalKwh: number;
   } | null>(null);
 
+  // Debounced save function to reduce localStorage writes
+  const debouncedSave = useCallback((value: any) => {
+    const dataToSave = {
+      formData: value,
+      feedPreviews: feedPreviews.map(preview => ({
+        id: preview.id,
+        name: preview.name,
+        amount: preview.amount,
+        url: '' // Don't save blob URLs
+      })),
+      userModifiedFields,
+      currentEstimates
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
+  }, [feedPreviews, userModifiedFields, currentEstimates]);
+
+  // Debounce timeout for localStorage saves
+  const [saveTimeout, setSaveTimeout] = useState<number | null>(null);
+
   const form = useForm<ShrimpFarmFormData>({
     resolver: zodResolver(shrimpValidationSchema),
     defaultValues: {
-      electricitySources: [{ sourceType: "grid", energyConsumption: 0, percentageShare: 0 }],
+      electricitySources: [{ sourceType: "grid", energyConsumption: 0, percentageShare: 100 }],
       feedItems: [],
       farmSize: 0,
       stockingDensity: ESTIMATION_CONSTANTS.stockingDensityPerKm2,
       cultureDays: ESTIMATION_CONSTANTS.cultureDays,
     },
   });
+
+  // Use useWatch to monitor form values without React Compiler warnings
+  const watchedFarmSize = useWatch({ control: form.control, name: "farmSize" });
+  const watchedStockingDensity = useWatch({ control: form.control, name: "stockingDensity" });
+  const watchedCultureDays = useWatch({ control: form.control, name: "cultureDays" });
 
   // Load data from localStorage on mount
   useEffect(() => {
@@ -181,12 +217,8 @@ export default function ShrimpFarmCO2Form() {
   useEffect(() => {
     if (!isLoaded) return;
 
-    const farmSize = form.watch("farmSize");
-    const stockingDensity = form.watch("stockingDensity");
-    const cultureDays = form.watch("cultureDays");
-
-    if (farmSize > 0 && stockingDensity > 0 && cultureDays > 0) {
-      const estimates = calculateEstimates(farmSize, stockingDensity, cultureDays);
+    if (watchedFarmSize > 0 && watchedStockingDensity > 0 && watchedCultureDays > 0) {
+      const estimates = calculateEstimates(watchedFarmSize, watchedStockingDensity, watchedCultureDays);
       setCurrentEstimates({
         totalShrimps: estimates.totalShrimps,
         totalFeedKg: estimates.totalFeedKg,
@@ -194,7 +226,7 @@ export default function ShrimpFarmCO2Form() {
       });
 
       // Auto-populate first electricity source if it has default values
-      const currentSources = form.watch("electricitySources") || [];
+      const currentSources = form.getValues("electricitySources") || [];
       if (currentSources.length === 1 && currentSources[0].energyConsumption === 0) {
         const updates: Partial<ShrimpFarmFormData> = {
           electricitySources: [{
@@ -206,29 +238,33 @@ export default function ShrimpFarmCO2Form() {
         form.reset({ ...form.getValues(), ...updates });
       }
     }
-  }, [form.watch("farmSize"), form.watch("stockingDensity"), form.watch("cultureDays"), isLoaded]);
+  }, [watchedFarmSize, watchedStockingDensity, watchedCultureDays, isLoaded, form]);
 
-  // Save data to localStorage whenever form values change
+  // Save data to localStorage whenever form values change (with debounce)
   useEffect(() => {
     if (!isLoaded) return;
 
     const subscription = form.watch((value) => {
-      const dataToSave = {
-        formData: value,
-        feedPreviews: feedPreviews.map(preview => ({
-          id: preview.id,
-          name: preview.name,
-          amount: preview.amount,
-          url: '' // Don't save blob URLs
-        })),
-        userModifiedFields,
-        currentEstimates
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
+      // Clear existing timeout
+      if (saveTimeout) {
+        clearTimeout(saveTimeout);
+      }
+      
+      // Set new timeout to save after configured delay
+      const timeout = setTimeout(() => {
+        debouncedSave(value);
+      }, ESTIMATION_CONSTANTS.UI_CONFIG.debounceDelayMs);
+      
+      setSaveTimeout(timeout);
     });
 
-    return () => subscription.unsubscribe();
-  }, [form.watch, feedPreviews, isLoaded, userModifiedFields, currentEstimates]);
+    return () => {
+      subscription.unsubscribe();
+      if (saveTimeout) {
+        clearTimeout(saveTimeout);
+      }
+    };
+  }, [form, debouncedSave, saveTimeout]);
 
   const clearForm = () => {
     form.reset({
@@ -253,6 +289,14 @@ export default function ShrimpFarmCO2Form() {
       setIsDraggingOver(index);
     } else {
       setIsDraggingInitial(true);
+    }
+  };
+
+  const handleKeyPress = (e: React.KeyboardEvent, index?: number) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const fileInput = document.getElementById(`file-input-${index ?? 'initial'}`) as HTMLInputElement;
+      fileInput?.click();
     }
   };
 
@@ -303,6 +347,8 @@ export default function ShrimpFarmCO2Form() {
     console.log(values);
     alert("Form submitted successfully!");
   }
+
+  
 
   const addElectricitySource = () => {
     const currentSources = electricitySources || [];
@@ -438,7 +484,12 @@ export default function ShrimpFarmCO2Form() {
       </Card>
 
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-10">
+        <form 
+          onSubmit={form.handleSubmit(onSubmit)} 
+          className="space-y-10"
+          aria-label="Shrimp Farm CO2 Calculator Form"
+          noValidate
+        >
           <Card>
             <CardHeader>
               <CardTitle className="text-xl flex items-center gap-2">
@@ -463,10 +514,7 @@ export default function ShrimpFarmCO2Form() {
                           step="0.0001"
                           placeholder="Enter farm size in square kilometers"
                           value={field.value || ''}
-                          onChange={(e) => {
-                            const value = e.target.value;
-                            field.onChange(value === '' ? 0 : parseFloat(value));
-                          }}
+                          onChange={createNumberInputChangeHandler(field, parseFloat)}
                         />
                       </FormControl>
                       <FormDescription>
@@ -488,10 +536,7 @@ export default function ShrimpFarmCO2Form() {
                           type="number"
                           placeholder="Number of shrimp per km²"
                           value={field.value || ''}
-                          onChange={(e) => {
-                            const value = e.target.value;
-                            field.onChange(value === '' ? 0 : parseInt(value));
-                          }}
+                          onChange={createNumberInputChangeHandler(field, parseInt)}
                         />
                       </FormControl>
                       <FormDescription>
@@ -508,8 +553,8 @@ export default function ShrimpFarmCO2Form() {
                   <FormLabel>Total Shrimps Stocked</FormLabel>
                   <FormControl>
                     <Input
-                      type="number"
-                      value={totalShrimps.toLocaleString()}
+                      type="text"
+                      value={formatNumber(totalShrimps)}
                       disabled
                       className="bg-muted/50 font-medium"
                     />
@@ -530,10 +575,7 @@ export default function ShrimpFarmCO2Form() {
                           type="number"
                           placeholder="Number of days"
                           value={field.value || ''}
-                          onChange={(e) => {
-                            const value = e.target.value;
-                            field.onChange(value === '' ? 0 : parseInt(value));
-                          }}
+                          onChange={createNumberInputChangeHandler(field, parseInt)}
                         />
                       </FormControl>
                       <FormDescription>
@@ -571,12 +613,18 @@ export default function ShrimpFarmCO2Form() {
                     onDragOver={(e) => handleDragOver(e)}
                     onDragLeave={(e) => handleDragLeave(e)}
                     onDrop={(e) => handleDrop(e)}
+                    onKeyDown={(e) => handleKeyPress(e)}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Upload feed image"
+                    aria-describedby="upload-instructions"
                   >
                     <input
                       type="file"
                       accept="image/jpg,image/jpeg,image/png"
                       id="feed-upload-initial"
                       className="hidden"
+                      aria-hidden="true"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         if (file) {
@@ -589,6 +637,7 @@ export default function ShrimpFarmCO2Form() {
                     />
                     <label
                       htmlFor="feed-upload-initial"
+                      id="upload-instructions"
                       className={`w-full aspect-square border-2 border-dashed rounded-lg flex flex-col items-center justify-center cursor-pointer transition-all ${isDraggingInitial
                         ? "border-primary bg-primary/10 text-primary"
                         : "border-muted-foreground/25 text-muted-foreground hover:border-muted-foreground/50 hover:bg-muted/50"
@@ -866,7 +915,12 @@ export default function ShrimpFarmCO2Form() {
               ))}
 
               <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 p-4 bg-muted/20 rounded-lg">
-                <Button type="button" variant="outline" onClick={addElectricitySource}>
+                <Button 
+                  type="button" 
+                  variant="outline" 
+                  onClick={addElectricitySource}
+                  aria-label="Add another electricity source"
+                >
                   + Add Another Source
                 </Button>
               </div>
@@ -880,12 +934,18 @@ export default function ShrimpFarmCO2Form() {
               size="lg"
               onClick={clearForm}
               className="text-destructive hover:text-destructive hover:bg-destructive/10"
+              aria-label="Clear all form data"
             >
               <Trash2 className="h-4 w-4 mr-2" />
               Clear Form
             </Button>
             <div className="flex gap-4">
-              <Button type="submit" size="lg" className="min-w-[200px]">
+              <Button 
+                type="submit" 
+                size="lg" 
+                className="min-w-[200px]"
+                aria-label="Submit shrimp farm CO2 data for calculation"
+              >
                 Submit Data
               </Button>
             </div>

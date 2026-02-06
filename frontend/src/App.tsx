@@ -1,7 +1,10 @@
-import ShrimpFarmCO2Form from '@/components/ShrimpFarmCO2Form';
+import { Suspense, lazy } from 'react';
 import { ThemeProvider } from '@/components/theme-provider';
 import { ThemeToggle } from '@/components/theme-toggle';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import { Github, FileText } from 'lucide-react';
+
+const ShrimpFarmCO2Form = lazy(() => import('@/components/ShrimpFarmCO2Form'));
 
 function App() {
   return (
@@ -37,7 +40,24 @@ function App() {
           </div>
         </header>
         <main>
-          <ShrimpFarmCO2Form />
+          <ErrorBoundary>
+            <Suspense fallback={
+              <div className="container mx-auto px-4 py-8">
+                <div className="animate-pulse">
+                  <div className="h-8 bg-muted rounded mb-4 w-1/3"></div>
+                  <div className="h-4 bg-muted rounded mb-2 w-2/3"></div>
+                  <div className="h-4 bg-muted rounded mb-8 w-1/2"></div>
+                  <div className="grid gap-6 md:grid-cols-2">
+                    {[...Array(4)].map((_, i) => (
+                      <div key={i} className="h-32 bg-muted rounded"></div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            }>
+              <ShrimpFarmCO2Form />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
     </ThemeProvider>
