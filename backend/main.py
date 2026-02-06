@@ -12,6 +12,21 @@ from typing import List, Optional
 import os
 from pathlib import Path
 
+# Import feed detection module
+try:
+    from feed_detector import detect_feed_from_image as _detect_feed_from_image
+
+    FEED_DETECTION_ENABLED = True
+    detect_feed_from_image = _detect_feed_from_image
+except ImportError:
+    # If OCR dependencies are not installed, fall back to placeholder
+    FEED_DETECTION_ENABLED = False
+    detect_feed_from_image = None  # type: ignore
+    print(
+        "Warning: Feed detection module dependencies not installed. Using placeholder."
+    )
+    print("To enable OCR-based feed detection, install: uv add pytesseract pillow")
+
 app = FastAPI(
     title="Shrimp Farm CO₂ Calculator API",
     description="Backend API for processing shrimp farm data and calculating CO₂ emissions",
@@ -70,8 +85,8 @@ def analyze_feed_image(image_path: str, total_shrimps: int) -> FeedAnalysisResul
     Returns:
         FeedAnalysisResult with feed details and calculated amounts
     """
-    # TODO: Implement ML-based image recognition for feed type identification
-    feed_name = get_feed_name_from_image(image_path)
+    # Use OCR-based feed detection if available
+    feed_name, confidence_score = get_feed_name_from_image(image_path)
 
     # Calculate feed amount based on shrimp count and standard feeding rates
     # Based on industry standards: 3-5% of body weight per day
@@ -93,25 +108,32 @@ def analyze_feed_image(image_path: str, total_shrimps: int) -> FeedAnalysisResul
         feed_name=feed_name,
         feed_amount_kg=round(daily_feed_kg, 2),
         feeding_frequency=feeding_frequency,
-        confidence_score=0.85,  # Placeholder confidence score
+        confidence_score=confidence_score,
     )
 
 
-def get_feed_name_from_image(image_path: str) -> str:
+def get_feed_name_from_image(image_path: str) -> tuple[str, float]:
     """
-    Identify feed type from image.
-
-    This is a placeholder function that should be replaced with actual ML-based image recognition.
+    Identify feed type from image using OCR.
 
     Args:
         image_path: Path to the feed image
 
     Returns:
-        String identifying the feed type
+        Tuple of (feed_name, confidence_score)
     """
-    # TODO: Implement ML model for feed type recognition
-    # For now, return a placeholder feed name
-    return "Standard Commercial Shrimp Feed"
+    if FEED_DETECTION_ENABLED:
+        try:
+            # Use OCR-based detection
+            result = detect_feed_from_image(image_path, ocr_engine="pytesseract")
+            return (result["feed_name"], result["confidence_score"])
+        except Exception as e:
+            print(f"Error during feed detection: {e}")
+            # Fall back to placeholder
+            return ("Standard Commercial Shrimp Feed", 0.5)
+    else:
+        # Return placeholder if OCR not available
+        return ("Standard Commercial Shrimp Feed", 0.5)
 
 
 def calculate_co2_emissions(

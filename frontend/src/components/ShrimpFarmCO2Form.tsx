@@ -2,7 +2,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import { useState, useEffect, useCallback } from "react";
-import { Plus, X, Upload, Trash2 } from "lucide-react";
+import { Plus, X, Upload, Trash2, Loader2, Eye, AlertCircle } from "lucide-react";
 
 import { ESTIMATION_CONSTANTS } from "@/config/constants";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,11 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { analyzeFeed, calculateCO2 } from "@/services/api";
+import { type FeedAnalysisResult, type CO2CalculationResponse } from "@/types/api";
+import CO2ResultsModal from "@/components/CO2ResultsModal";
+import FeedNameInput from "@/components/FeedNameInput";
 
 // Import estimation constants from config
 
@@ -66,6 +71,44 @@ const calculateEstimates = (farmSizeKm2: number, stockingDensityPerKm2: number, 
   };
 };
 
+// Feed analysis function
+const analyzeFeedImage = async (
+  file: File,
+  totalShrimps: number,
+  feedIndex: number,
+  setFeedPreviews: React.Dispatch<React.SetStateAction<FeedItem[]>>
+): Promise<void> => {
+  // Set analyzing state
+  setFeedPreviews(prev => prev.map((item, idx) =>
+    idx === feedIndex ? { ...item, isAnalyzing: true } : item
+  ));
+
+  try {
+    const result = await analyzeFeed(file, totalShrimps);
+
+    if (result.success && result.data) {
+      setFeedPreviews(prev => prev.map((item, idx) =>
+        idx === feedIndex ? {
+          ...item,
+          analysisResult: result.data,
+          amount: result.data.feed_amount_kg,
+          customFeedName: result.data.feed_name
+        } : item
+      ));
+    } else {
+      console.error('Feed analysis failed:', result.error);
+      setFeedPreviews(prev => prev.map((item, idx) =>
+        idx === feedIndex ? { ...item, isAnalyzing: false } : item
+      ));
+    }
+  } catch (error) {
+    console.error('Error analyzing feed:', error);
+    setFeedPreviews(prev => prev.map((item, idx) =>
+      idx === feedIndex ? { ...item, isAnalyzing: false } : item
+    ));
+  }
+};
+
 type FeedItem = {
   id: string;
   url: string;
@@ -73,6 +116,10 @@ type FeedItem = {
   amount: number;
   feedingFrequency: string;
   customFrequency?: number;
+  file?: File;
+  analysisResult?: FeedAnalysisResult;
+  customFeedName?: string;
+  isAnalyzing?: boolean;
 };
 
 const electricitySourceSchema = z.object({
@@ -104,7 +151,7 @@ const shrimpFarmFormSchema = z.object({
 
 const shrimpValidationSchema = shrimpFarmFormSchema.superRefine((val, ctx) => {
   const totalPercentage = val.electricitySources.reduce((sum, source) => sum + source.percentageShare, 0);
-  
+
   if (totalPercentage > 100) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -112,7 +159,7 @@ const shrimpValidationSchema = shrimpFarmFormSchema.superRefine((val, ctx) => {
       path: ["electricitySources"],
     });
   }
-  
+
   if (totalPercentage < 100) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -149,6 +196,13 @@ export default function ShrimpFarmCO2Form() {
     totalKwh: number;
   } | null>(null);
 
+  // API integration states
+  const [isLoading, setIsLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [co2Results, setCo2Results] = useState<CO2CalculationResponse | null>(null);
+  const [showResultsModal, setShowResultsModal] = useState(false);
+  const [previousResults, setPreviousResults] = useState<CO2CalculationResponse | null>(null);
+
   // Debounced save function to reduce localStorage writes
   const debouncedSave = useCallback((value: any) => {
     const dataToSave = {
@@ -157,13 +211,16 @@ export default function ShrimpFarmCO2Form() {
         id: preview.id,
         name: preview.name,
         amount: preview.amount,
-        url: '' // Don't save blob URLs
+        url: '', // Don't save blob URLs
+        customFeedName: preview.customFeedName,
+        // Don't save file or analysis result
       })),
       userModifiedFields,
-      currentEstimates
+      currentEstimates,
+      previousResults
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
-  }, [feedPreviews, userModifiedFields, currentEstimates]);
+  }, [feedPreviews, userModifiedFields, currentEstimates, previousResults]);
 
   // Debounce timeout for localStorage saves
   const [saveTimeout, setSaveTimeout] = useState<number | null>(null);
@@ -206,6 +263,9 @@ export default function ShrimpFarmCO2Form() {
         if (parsed.currentEstimates) {
           setCurrentEstimates(parsed.currentEstimates);
         }
+        if (parsed.previousResults) {
+          setPreviousResults(parsed.previousResults);
+        }
       } catch (e) {
         console.error('Failed to load saved data:', e);
       }
@@ -240,6 +300,17 @@ export default function ShrimpFarmCO2Form() {
     }
   }, [watchedFarmSize, watchedStockingDensity, watchedCultureDays, isLoaded, form]);
 
+  // Auto-analyze feed images when total shrimps becomes available
+  useEffect(() => {
+    if (totalShrimps > 0 && feedPreviews.length > 0) {
+      feedPreviews.forEach((preview, index) => {
+        if (preview.file && !preview.analysisResult && !preview.isAnalyzing) {
+          analyzeFeedImage(preview.file, totalShrimps, index, setFeedPreviews);
+        }
+      });
+    }
+  }, [totalShrimps, feedPreviews]);
+
   // Save data to localStorage whenever form values change (with debounce)
   useEffect(() => {
     if (!isLoaded) return;
@@ -249,12 +320,12 @@ export default function ShrimpFarmCO2Form() {
       if (saveTimeout) {
         clearTimeout(saveTimeout);
       }
-      
+
       // Set new timeout to save after configured delay
       const timeout = setTimeout(() => {
         debouncedSave(value);
       }, ESTIMATION_CONSTANTS.UI_CONFIG.debounceDelayMs);
-      
+
       setSaveTimeout(timeout);
     });
 
@@ -329,8 +400,22 @@ export default function ShrimpFarmCO2Form() {
         } else {
           const newId = `feed-${Date.now()}`;
           const objectUrl = URL.createObjectURL(file);
-          setFeedPreviews([{ id: newId, url: objectUrl, name: file.name, amount: 0, feedingFrequency: "once_per_day" }]);
+          const newFeedItem = {
+            id: newId,
+            url: objectUrl,
+            name: file.name,
+            amount: 0,
+            feedingFrequency: "once_per_day",
+            file,
+            isAnalyzing: true
+          };
+          setFeedPreviews([newFeedItem]);
           form.setValue("feedItems", [{ imageName: file.name, amount: 0, feedingFrequency: "once_per_day" }]);
+
+          // Auto-analyze the feed image
+          if (totalShrimps > 0) {
+            analyzeFeedImage(file, totalShrimps, 0, setFeedPreviews);
+          }
         }
       }
     }
@@ -343,12 +428,47 @@ export default function ShrimpFarmCO2Form() {
 
   const totalShrimps = currentEstimates?.totalShrimps ?? (farmSize > 0 && stockingDensity > 0 ? Math.round(farmSize * stockingDensity) : 0);
 
-  function onSubmit(values: ShrimpFarmFormData) {
-    console.log(values);
-    alert("Form submitted successfully!");
-  }
+  const onSubmit = async (values: ShrimpFarmFormData) => {
+    // Validate that we have at least one feed image
+    if (feedPreviews.length === 0 || !feedPreviews[0].file) {
+      setApiError('Please upload at least one feed image before calculating CO₂ emissions.');
+      return;
+    }
 
-  
+    setIsLoading(true);
+    setApiError(null);
+
+    try {
+      // Use the first feed image for CO2 calculation
+      const mainFeedImage = feedPreviews[0].file;
+
+      if (!mainFeedImage) {
+        throw new Error('No feed image available');
+      }
+
+      const result = await calculateCO2({
+        image: mainFeedImage,
+        total_shrimps: totalShrimps,
+        farm_size_km2: values.farmSize,
+        stocking_density: values.stockingDensity,
+        culture_days: values.cultureDays,
+      });
+
+      if (result.success && result.data) {
+        setCo2Results(result.data);
+        setPreviousResults(result.data);
+        setShowResultsModal(true);
+      } else {
+        setApiError(result.error || 'Failed to calculate CO₂ emissions');
+      }
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'An unexpected error occurred');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+
 
   const addElectricitySource = () => {
     const currentSources = electricitySources || [];
@@ -421,7 +541,9 @@ export default function ShrimpFarmCO2Form() {
     newPreviews[index] = {
       ...newPreviews[index],
       url: objectUrl,
-      name: file.name
+      name: file.name,
+      file,
+      isAnalyzing: true
     };
 
     const newFeedItems = [...(feedItems || [])];
@@ -439,6 +561,11 @@ export default function ShrimpFarmCO2Form() {
 
     setFeedPreviews(newPreviews);
     form.setValue("feedItems", newFeedItems);
+
+    // Auto-analyze the feed image
+    if (totalShrimps > 0) {
+      analyzeFeedImage(file, totalShrimps, index, setFeedPreviews);
+    }
   };
 
   const handleFeedAmountChange = (index: number, amount: number) => {
@@ -483,9 +610,16 @@ export default function ShrimpFarmCO2Form() {
         </CardHeader>
       </Card>
 
+      {apiError && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{apiError}</AlertDescription>
+        </Alert>
+      )}
+
       <Form {...form}>
-        <form 
-          onSubmit={form.handleSubmit(onSubmit)} 
+        <form
+          onSubmit={form.handleSubmit(onSubmit)}
           className="space-y-10"
           aria-label="Shrimp Farm CO2 Calculator Form"
           noValidate
@@ -630,8 +764,22 @@ export default function ShrimpFarmCO2Form() {
                         if (file) {
                           const newId = `feed-${Date.now()}`;
                           const objectUrl = URL.createObjectURL(file);
-                          setFeedPreviews([{ id: newId, url: objectUrl, name: file.name, amount: 0, feedingFrequency: "once_per_day" }]);
+                          const newFeedItem = {
+                            id: newId,
+                            url: objectUrl,
+                            name: file.name,
+                            amount: 0,
+                            feedingFrequency: "once_per_day",
+                            file,
+                            isAnalyzing: true
+                          };
+                          setFeedPreviews([newFeedItem]);
                           form.setValue("feedItems", [{ imageName: file.name, amount: 0, feedingFrequency: "once_per_day" }]);
+
+                          // Auto-analyze the feed image
+                          if (totalShrimps > 0) {
+                            analyzeFeedImage(file, totalShrimps, 0, setFeedPreviews);
+                          }
                         }
                       }}
                     />
@@ -700,6 +848,25 @@ export default function ShrimpFarmCO2Form() {
                             <p className="text-xs text-muted-foreground truncate">
                               {preview.name}
                             </p>
+
+                            {preview.isAnalyzing && (
+                              <div className="flex items-center gap-2 text-sm text-blue-600">
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Analyzing feed image...
+                              </div>
+                            )}
+
+                            {preview.analysisResult && (
+                              <FeedNameInput
+                                feedName={preview.customFeedName || preview.analysisResult.feed_name}
+                                confidenceScore={preview.analysisResult.confidence_score}
+                                onFeedNameChange={(newName) => {
+                                  const newPreviews = [...feedPreviews];
+                                  newPreviews[index] = { ...newPreviews[index], customFeedName: newName };
+                                  setFeedPreviews(newPreviews);
+                                }}
+                              />
+                            )}
 
                             <div className="space-y-2">
                               <label className="text-sm font-medium">
@@ -915,9 +1082,9 @@ export default function ShrimpFarmCO2Form() {
               ))}
 
               <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 p-4 bg-muted/20 rounded-lg">
-                <Button 
-                  type="button" 
-                  variant="outline" 
+                <Button
+                  type="button"
+                  variant="outline"
                   onClick={addElectricitySource}
                   aria-label="Add another electricity source"
                 >
@@ -940,18 +1107,47 @@ export default function ShrimpFarmCO2Form() {
               Clear Form
             </Button>
             <div className="flex gap-4">
-              <Button 
-                type="submit" 
-                size="lg" 
+              {previousResults && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="lg"
+                  onClick={() => {
+                    setCo2Results(previousResults);
+                    setShowResultsModal(true);
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <Eye className="h-4 w-4" />
+                  Show Previous Result
+                </Button>
+              )}
+              <Button
+                type="submit"
+                size="lg"
                 className="min-w-[200px]"
+                disabled={isLoading}
                 aria-label="Submit shrimp farm CO2 data for calculation"
               >
-                Submit Data
+                {isLoading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Calculating...
+                  </>
+                ) : (
+                  'Submit Data'
+                )}
               </Button>
             </div>
           </div>
         </form>
       </Form>
+
+      <CO2ResultsModal
+        isOpen={showResultsModal}
+        onClose={() => setShowResultsModal(false)}
+        results={co2Results}
+      />
     </div>
   );
 }
