@@ -493,8 +493,11 @@ export default function ShrimpFarmCO2Form() {
                           type="number"
                           step="0.0001"
                           placeholder="Enter farm size in square kilometers"
-                          {...field}
-                          onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                          value={field.value || ''}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            field.onChange(value === '' ? 0 : parseFloat(value));
+                          }}
                         />
                       </FormControl>
                       <FormDescription>
@@ -515,9 +518,10 @@ export default function ShrimpFarmCO2Form() {
                         <Input
                           type="number"
                           placeholder="Maximum capacity"
-                          {...field}
+                          value={field.value || ''}
                           onChange={(e) => {
-                            field.onChange(parseInt(e.target.value) || 0);
+                            const value = e.target.value;
+                            field.onChange(value === '' ? 0 : parseInt(value));
                             setUserModifiedFields(prev => ({ ...prev, shrimpStockingCapacity: true }));
                           }}
                         />
@@ -544,9 +548,10 @@ export default function ShrimpFarmCO2Form() {
                         <Input
                           type="number"
                           placeholder="Current stocked"
-                          {...field}
+                          value={field.value || ''}
                           onChange={(e) => {
-                            field.onChange(parseInt(e.target.value) || 0);
+                            const value = e.target.value;
+                            field.onChange(value === '' ? 0 : parseInt(value));
                             setUserModifiedFields(prev => ({ ...prev, totalShrimps: true }));
                           }}
                         />
@@ -681,8 +686,11 @@ export default function ShrimpFarmCO2Form() {
                                 type="number"
                                 step="0.01"
                                 placeholder="Amount in kg"
-                                value={preview.amount || ""}
-                                onChange={(e) => handleFeedAmountChange(index, parseFloat(e.target.value) || 0)}
+                                value={preview.amount || ''}
+                                onChange={(e) => {
+                                  const value = e.target.value;
+                                  handleFeedAmountChange(index, value === '' ? 0 : parseFloat(value));
+                                }}
                               />
                               {form.formState.errors.feedItems?.[index]?.amount && (
                                 <p className="text-sm text-destructive">
@@ -831,9 +839,10 @@ export default function ShrimpFarmCO2Form() {
                               <Input
                                 type="number"
                                 placeholder="0"
-                                {...field}
+                                value={field.value || ''}
                                 onChange={(e) => {
-                                  field.onChange(parseFloat(e.target.value) || 0);
+                                  const value = e.target.value;
+                                  field.onChange(value === '' ? 0 : parseFloat(value));
                                   // Mark this electricity source as user-modified
                                   const newModifiedFields = [...userModifiedFields.electricityConsumption];
                                   newModifiedFields[index] = true;
