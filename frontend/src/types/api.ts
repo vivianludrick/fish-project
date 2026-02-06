@@ -3,44 +3,44 @@
  * These types match the Pydantic models defined in the backend
  */
 
-export interface FeedAnalysisResult {
+export type FeedAnalysisResult = {
   feed_name: string;
   feed_amount_kg: number;
   feeding_frequency: string;
   confidence_score?: number;
-}
+};
 
-export interface ShrimpFarmData {
+export type ShrimpFarmData = {
   total_shrimps: number;
   farm_size_km2: number;
   stocking_density: number;
   culture_days: number;
-}
+};
 
-export interface CO2CalculationResponse {
+export type CO2CalculationResponse = {
   total_shrimps: number;
   feed_analysis: FeedAnalysisResult;
   estimated_daily_feed_kg: number;
   estimated_total_feed_kg: number;
   co2_emissions_kg?: number;
-}
+};
 
-export interface APIError {
+export type APIError = {
   detail: string;
-}
+};
 
 // Form data interface for CO2 calculation
-export interface CO2CalculationRequest {
+export type CO2CalculationRequest = {
   image: File;
   total_shrimps: number;
   farm_size_km2: number;
   stocking_density: number;
   culture_days: number;
-}
+};
 
 // Response wrapper for API calls
-export interface APIResponse<T> {
+export type APIResponse<T> = {
   success: boolean;
   data?: T;
   error?: string;
-}
+};

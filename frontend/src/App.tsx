@@ -1,6 +1,7 @@
 import { Suspense, lazy } from 'react';
 import { ThemeProvider } from '@/components/theme-provider';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { Toaster } from "@/components/ui/sonner";
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { Github, FileText } from 'lucide-react';
 
@@ -60,6 +61,7 @@ function App() {
           </ErrorBoundary>
         </main>
       </div>
+      <Toaster />
     </ThemeProvider>
   );
 }

@@ -6,19 +6,16 @@
 import { useState, useEffect } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Edit2, Check, X, Sparkles } from "lucide-react";
+import { Edit2, Check, X } from "lucide-react";
 
 interface FeedNameInputProps {
   feedName?: string;
-  confidenceScore?: number;
   onFeedNameChange?: (newName: string) => void;
   disabled?: boolean;
 }
 
 export default function FeedNameInput({
   feedName,
-  confidenceScore,
   onFeedNameChange,
   disabled = false
 }: FeedNameInputProps) {
@@ -66,19 +63,7 @@ export default function FeedNameInput({
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
-        <span className="text-sm font-medium flex items-center gap-1">
-          <Sparkles className="h-4 w-4 text-blue-500" />
-          Analyzed Feed Name
-        </span>
-        {confidenceScore && (
-          <Badge
-            variant="secondary"
-            className="text-xs"
-            title={`Analysis confidence: ${(confidenceScore * 100).toFixed(1)}%`}
-          >
-            {(confidenceScore * 100).toFixed(0)}% confidence
-          </Badge>
-        )}
+        <span className="text-sm font-medium">Feed Name</span>
       </div>
 
       {isEditing ? (

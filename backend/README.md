@@ -20,6 +20,9 @@ A FastAPI backend service for processing shrimp farm data and calculating CO₂ 
 ## Features
 
 - **Feed Image Analysis**: Upload and analyze feed images to determine feed type and calculate appropriate daily amounts
+  - **OCR-Based Detection**: Uses Tesseract OCR to extract text from feed packaging
+  - **Intelligent Matching**: Fuzzy string matching to identify feed brands from extracted text
+  - **Pre-configured Database**: Includes popular shrimp feed brands (CP, Higashimaru, Cargill, Grobest, etc.)
 - **CO₂ Emissions Calculation**: Calculate comprehensive lifecycle CO₂ emissions including feed production, transportation, and energy consumption
 - **REST API**: Clean, well-documented API endpoints with automatic OpenAPI/Swagger documentation
 - **File Upload Handling**: Secure image upload with validation and automatic cleanup
@@ -33,6 +36,8 @@ A FastAPI backend service for processing shrimp farm data and calculating CO₂ 
 - **ASGI Server**: [Uvicorn](https://www.uvicorn.org/) v0.40.0+ - Lightning-fast ASGI server implementation
 - **File Upload**: [python-multipart](https://github.com/andrew-d/python-multipart) v0.0.22+ - Multipart form data parsing
 - **Data Validation**: [Pydantic](https://docs.pydantic.dev/) - Built-in with FastAPI for data validation
+- **OCR Engine**: [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) via pytesseract - Text extraction from images
+- **Image Processing**: [Pillow](https://pillow.readthedocs.io/) - Python Imaging Library for image handling
 - **Package Manager**: [UV](https://github.com/astral-sh/uv) - Ultra-fast Python package installer and resolver
 - **Python Version**: 3.12+
 
@@ -40,6 +45,7 @@ A FastAPI backend service for processing shrimp farm data and calculating CO₂ 
 
 - **Python 3.12 or higher**: This project requires Python 3.12+
 - **UV Package Manager**: Fast Python package installer and resolver
+- **Tesseract OCR** (Optional): For feed brand detection from images
 
 ### Installing UV
 
@@ -58,6 +64,29 @@ pip install uv
 
 For more installation options, visit: https://github.com/astral-sh/uv
 
+### Installing Tesseract OCR (Optional, for Feed Detection)
+
+Tesseract OCR is required for automatic feed brand detection from images. The application will work without it (using placeholder feed names), but installing it enables the full OCR-based detection feature.
+
+**Ubuntu/Debian:**
+```bash
+sudo apt-get update
+sudo apt-get install tesseract-ocr
+```
+
+**macOS (Homebrew):**
+```bash
+brew install tesseract
+```
+
+**Windows:**
+Download and install from: https://github.com/UB-Mannheim/tesseract/wiki
+
+**Verify installation:**
+```bash
+tesseract --version
+```
+
 ## Installation
 
 1. **Clone the repository**:
@@ -72,6 +101,8 @@ uv sync
 ```
 
 This command reads `pyproject.toml` and installs all required packages in an isolated virtual environment.
+
+**Note:** If you installed Tesseract OCR, the application will automatically use OCR-based feed detection. If not, it will fall back to placeholder feed names.
 
 ## Running the Application
 
@@ -319,6 +350,9 @@ backend/
 ├── main.py              # FastAPI application entry point
 │                        # Contains all API endpoints, business logic, and data models
 │
+├── feed_detector.py     # Feed detection module with OCR functionality
+│                        # Extracts text from images and matches to feed brands
+│
 ├── pyproject.toml       # Project configuration and dependencies (UV format)
 │                        # Defines project metadata and required packages
 │
@@ -334,16 +368,18 @@ backend/
 ├── uploads/            # Temporary storage for uploaded images
 │                        # Files are automatically cleaned up after processing
 │
-└── README.md           # This file
+├── README.md           # This file
+│
+└── FEED_DETECTION.md   # Detailed documentation for feed detection module
 ```
 
 ### Data Models (Pydantic)
 
 **FeedAnalysisResult**: Feed analysis response structure
-- `feed_name`: String - Identified feed type
+- `feed_name`: String - Identified feed type (via OCR or placeholder)
 - `feed_amount_kg`: Float - Daily feed requirement in kg
 - `feeding_frequency`: String - Recommended feeding schedule
-- `confidence_score`: Optional[Float] - ML model confidence (0-1)
+- `confidence_score`: Optional[Float] - OCR detection confidence (0-1)
 
 **ShrimpFarmData**: Farm parameters input model
 - `total_shrimps`: Integer - Total shrimp population
@@ -357,6 +393,44 @@ backend/
 - `estimated_daily_feed_kg`: Float - Daily feed usage
 - `estimated_total_feed_kg`: Float - Total feed for culture period
 - `co2_emissions_kg`: Optional[Float] - Total CO₂ emissions
+
+## Feed Detection System
+
+The application includes an OCR-based feed detection system that can identify shrimp feed brands from images. For detailed documentation, see [FEED_DETECTION.md](FEED_DETECTION.md).
+
+### Supported Feed Brands
+
+The system can recognize the following brands:
+- CP Shrimp Feed (Charoen Pokphand)
+- Higashimaru Shrimp Feed
+- Cargill Shrimp Feed
+- Grobest Shrimp Feed
+- BernAqua Shrimp Feed
+- Uni-President Shrimp Feed
+- Standard Commercial Shrimp Feed (fallback)
+
+### How It Works
+
+1. **Image Upload**: User uploads a photo of the feed bag/package
+2. **Text Extraction**: Tesseract OCR extracts all text from the image
+3. **Fuzzy Matching**: The system matches extracted text against a database of known feed brands using keyword matching and similarity scoring
+4. **Confidence Score**: Returns a confidence score (0-1) indicating match quality
+5. **Fallback**: If no match is found or OCR is unavailable, uses "Standard Commercial Shrimp Feed"
+
+### Adding Custom Feed Brands
+
+```python
+from feed_detector import FeedDetector
+
+detector = FeedDetector()
+detector.add_feed_to_database(
+    feed_name="Custom Brand Feed",
+    keywords=["custom", "brand", "custom brand"],
+    variations=["Custom Premium", "Custom Ultra"],
+    protein_range=(35, 42),
+    description="Custom Brand High-Quality Feed"
+)
+```
 
 ## Development
 

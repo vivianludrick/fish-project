@@ -2,40 +2,43 @@
 
 ## Overview
 
-The `feed_detector.py` module provides OCR-based text extraction and fuzzy matching to identify shrimp feed brands from images. It extracts text from feed bag/package images and matches them against a database of known feed brands.
+The `feed_detector.py` module provides OCR-based text extraction and TF-IDF based fuzzy matching to identify shrimp feed brands from images. It extracts text from feed bag/package images and matches them against a database of known feed brands using TF-IDF scoring for optimal accuracy.
 
 ## Features
 
-- **OCR Text Extraction**: Uses Tesseract OCR (via pytesseract) to extract text from images
-- **Fuzzy Matching**: Intelligent keyword and similarity-based matching
+- **EasyOCR Text Extraction**: Uses EasyOCR (deep learning-based) for robust text extraction from images
+- **TF-IDF Matching**: Uses Term Frequency-Inverse Document Frequency scoring for accurate text matching
+- **Cosine Similarity**: Calculates document similarity using cosine similarity of TF-IDF vectors
 - **Feed Database**: Pre-configured database of popular shrimp feed brands
-- **Confidence Scoring**: Returns confidence scores for matches
+- **Confidence Scoring**: Returns calibrated confidence scores for matches
 - **Extensible**: Easy to add new feed brands to the database
+- **Cached OCR Reader**: EasyOCR reader is cached for efficient repeated calls
 
 ## Installation
 
-### Prerequisites
+### Python Dependencies
 
-You need Tesseract OCR installed on your system:
+```bash
+# Install Python packages (EasyOCR is the default and only required dependency)
+uv add easyocr
+```
+
+Note: EasyOCR will automatically download required models on first run.
+
+### Optional: Tesseract OCR (alternative backend)
+
+If you prefer to use Tesseract OCR instead:
 
 **Ubuntu/Debian:**
 ```bash
 sudo apt-get update
 sudo apt-get install tesseract-ocr
+uv add pytesseract pillow
 ```
 
 **macOS (Homebrew):**
 ```bash
 brew install tesseract
-```
-
-**Windows:**
-Download and install from: https://github.com/UB-Mannheim/tesseract/wiki
-
-### Python Dependencies
-
-```bash
-# Install Python packages (already done)
 uv add pytesseract pillow
 ```
 
@@ -46,7 +49,7 @@ uv add pytesseract pillow
 ```python
 from feed_detector import detect_feed_from_image
 
-# Detect feed from an image
+# Detect feed from an image (uses EasyOCR by default)
 result = detect_feed_from_image("path/to/feed_image.jpg")
 
 print(f"Feed Name: {result['feed_name']}")
@@ -60,8 +63,8 @@ print(f"Protein Range: {result['protein_range']}")
 ```python
 from feed_detector import FeedDetector
 
-# Initialize detector
-detector = FeedDetector(ocr_engine="pytesseract")
+# Initialize detector (EasyOCR is the default)
+detector = FeedDetector(ocr_engine="easyocr")
 
 # Detect feed
 result = detector.detect_feed("feed_image.jpg")
@@ -100,7 +103,7 @@ The module comes with the following feed brands pre-configured:
 
 | Feed Brand | Keywords | Protein Range |
 |------------|----------|---------------|
-| CP Shrimp Feed | cp, charoen pokphand, charoen, pokphand, cp feed | 35-45% |
+| CP Shrimp Feed | cp, charoen pokphand, charoen, pokphand, cp feed, cpf | 35-45% |
 | Higashimaru Shrimp Feed | higashimaru, higashi maru, higashi, maru | 38-42% |
 | Cargill Shrimp Feed | cargill, nutreco, cargill aqua | 35-40% |
 | Grobest Shrimp Feed | grobest, gro best, great ocean | 36-42% |
@@ -110,34 +113,39 @@ The module comes with the following feed brands pre-configured:
 
 ## How It Works
 
-### 1. Text Extraction
-The module uses Tesseract OCR to extract all text from the image:
+### 1. Text Extraction (EasyOCR)
+The module uses EasyOCR to extract all text from the image:
 ```python
 extracted_text = detector.extract_text_from_image("feed_bag.jpg")
 # Result: "cp shrimp feed premium quality 40% protein"
 ```
 
-### 2. Keyword Matching
-It searches for brand-specific keywords in the extracted text:
+### 2. TF-IDF Vectorization
+Text is converted to TF-IDF vectors for comparison:
+- **Term Frequency (TF)**: How often a term appears in the text
+- **Inverse Document Frequency (IDF)**: How unique a term is across all feed types
+
+### 3. Cosine Similarity Matching
+The extracted text's TF-IDF vector is compared against each feed brand's vector:
 ```python
-# Looks for keywords like "cp", "charoen pokphand", etc.
-keyword_count = detector.find_keywords_in_text(extracted_text, keywords)
+# Cosine similarity between query and each feed type
+similarity = cosine_similarity(query_vector, feed_vector)
 ```
 
-### 3. Similarity Calculation
-Uses fuzzy string matching to calculate similarity:
+### 4. Keyword Boost
+Exact keyword matches provide an additional confidence boost:
 ```python
-similarity = detector.calculate_similarity("CP Feed", "CP Shrimp Feed")
-# Result: 0.75 (75% similar)
+# Each matched keyword adds to the final score
+keyword_boost = matched_keywords / total_keywords * 0.5
 ```
 
-### 4. Combined Scoring
-Combines multiple factors to produce a confidence score:
-- **Keyword matches** (50% weight): Each keyword found adds to confidence
-- **Brand name similarity** (20% weight): How similar is text to brand name
-- **Variation similarity** (30% weight): Matches against product variations
+### 5. Combined Scoring
+Final confidence is calculated as:
+```python
+confidence = (tfidf_similarity * 0.6) + (keyword_boost * 0.4)
+```
 
-### 5. Feed Identification
+### 6. Feed Identification
 Returns the best match above the confidence threshold:
 ```python
 feed_name, confidence, details = detector.match_feed_type(extracted_text)
@@ -147,9 +155,9 @@ feed_name, confidence, details = detector.match_feed_type(extracted_text)
 
 ### `FeedDetector` Class
 
-#### `__init__(ocr_engine: str = "pytesseract")`
+#### `__init__(ocr_engine: str = "easyocr")`
 Initialize the feed detector.
-- **ocr_engine**: OCR engine to use (currently only "pytesseract" is fully supported)
+- **ocr_engine**: OCR engine to use ('easyocr' or 'pytesseract')
 
 #### `detect_feed(image_path: str) -> Dict`
 Main method to detect feed type from image.
@@ -168,17 +176,25 @@ Main method to detect feed type from image.
 #### `extract_text_from_image(image_path: str) -> str`
 Extract text from image using OCR.
 
-#### `match_feed_type(extracted_text: str, confidence_threshold: float = 0.3) -> Tuple`
-Match extracted text to known feed types.
+#### `match_feed_type(extracted_text: str, confidence_threshold: float = 0.15) -> Tuple`
+Match extracted text to known feed types using TF-IDF.
 
 **Returns:** `(feed_name, confidence_score, feed_details)`
 
 #### `add_feed_to_database(...)`
 Add a new feed brand to the database.
 
+### `TFIDFMatcher` Class
+
+#### `__init__(documents: Dict[str, List[str]])`
+Initialize TF-IDF matcher with corpus.
+
+#### `match(query_text: str) -> List[Tuple[str, float]]`
+Match query against all documents, returns sorted list of (name, score) tuples.
+
 ### Convenience Function
 
-#### `detect_feed_from_image(image_path: str, ocr_engine: str = "pytesseract") -> Dict`
+#### `detect_feed_from_image(image_path: str, ocr_engine: str = "easyocr") -> Dict`
 Standalone function for quick feed detection.
 
 ## Integration with Main API
@@ -191,7 +207,7 @@ from feed_detector import detect_feed_from_image
 
 def get_feed_name_from_image(image_path: str) -> tuple[str, float]:
     if FEED_DETECTION_ENABLED:
-        result = detect_feed_from_image(image_path)
+        result = detect_feed_from_image(image_path, ocr_engine="easyocr")
         return (result["feed_name"], result["confidence_score"])
     else:
         return ("Standard Commercial Shrimp Feed", 0.5)
@@ -204,49 +220,48 @@ def get_feed_name_from_image(image_path: str) -> tuple[str, float]:
 Adjust the minimum confidence required for a match:
 
 ```python
-# Default is 0.3 (30%)
+# Default is 0.15 (15%)
 feed_name, confidence, details = detector.match_feed_type(
     extracted_text, 
-    confidence_threshold=0.5  # Require 50% confidence
+    confidence_threshold=0.3  # Require 30% confidence
 )
 ```
 
-### OCR Language
+### OCR Engine Selection
 
-Currently configured for English. To add more languages:
+Choose between EasyOCR (default) and Tesseract:
 
 ```python
-# For pytesseract
-text = pytesseract.image_to_string(image, lang="eng+tha")  # English + Thai
+# EasyOCR (recommended, better for varied fonts and angles)
+detector = FeedDetector(ocr_engine="easyocr")
+
+# Tesseract (faster, requires system installation)
+detector = FeedDetector(ocr_engine="pytesseract")
 ```
 
 ## Troubleshooting
 
-### Issue: "pytesseract not found"
-**Solution:** Install Tesseract OCR system package:
+### Issue: "easyocr is required" error
+**Solution:** Install EasyOCR:
 ```bash
-# Ubuntu/Debian
-sudo apt-get install tesseract-ocr
-
-# macOS
-brew install tesseract
-
-# Verify installation
-tesseract --version
+uv add easyocr
 ```
+
+### Issue: First run is slow
+**Cause:** EasyOCR downloads models on first run (~100MB)
+**Solution:** This is normal. Subsequent runs will be faster as models are cached.
 
 ### Issue: Low confidence scores
 **Possible causes:**
 - Poor image quality
 - Text is rotated or distorted
-- Language not supported
 - Brand not in database
 
 **Solutions:**
 1. Improve image quality (higher resolution, better lighting)
 2. Add the brand to the database manually
 3. Lower the confidence threshold
-4. Preprocess the image (resize, rotate, enhance contrast)
+4. EasyOCR handles rotated text better than Tesseract
 
 ### Issue: Wrong feed detected
 **Solution:** The brand keywords might overlap. Make keywords more specific:
@@ -260,20 +275,21 @@ detector.add_feed_to_database(
 
 ## Performance
 
-- **OCR Speed**: ~1-3 seconds per image (depends on image size and complexity)
-- **Matching Speed**: < 0.1 seconds
-- **Memory Usage**: ~100-200 MB (OCR engine loaded)
+- **OCR Speed**: ~1-3 seconds per image (EasyOCR, varies by image size)
+- **TF-IDF Matching**: < 0.01 seconds
+- **Memory Usage**: ~200-400 MB (EasyOCR models loaded)
+- **First Run**: ~30 seconds (model download)
 
-## Future Enhancements
+## Comparison: EasyOCR vs Tesseract
 
-Planned improvements:
-- [ ] Support for EasyOCR (better accuracy for Asian text)
-- [ ] Image preprocessing (rotation correction, contrast enhancement)
-- [ ] Multi-language support (Thai, Vietnamese, Chinese)
-- [ ] Deep learning-based feed detection (CNN model)
-- [ ] Batch processing for multiple images
-- [ ] Caching for frequently detected feeds
-- [ ] API endpoint for feed database management
+| Feature | EasyOCR | Tesseract |
+|---------|---------|-----------|
+| Installation | Python only | System package required |
+| Accuracy | Higher for varied fonts | Good for clean text |
+| Rotated text | Excellent | Poor |
+| Speed | Slower | Faster |
+| Languages | 80+ supported | 100+ supported |
+| GPU support | Yes | No |
 
 ## Testing
 
@@ -304,6 +320,7 @@ Same as main project.
 
 ---
 
-**Module Version**: 1.0.0  
+**Module Version**: 2.0.0  
 **Last Updated**: February 2026  
-**Dependencies**: pytesseract, Pillow, Python 3.12+
+**Dependencies**: easyocr, Python 3.12+  
+**Optional**: pytesseract, Pillow (for Tesseract backend)

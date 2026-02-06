@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Plus, X, Upload, Trash2, Loader2, Eye, AlertCircle } from "lucide-react";
 
 import { ESTIMATION_CONSTANTS } from "@/config/constants";
@@ -30,6 +30,7 @@ import { analyzeFeed, calculateCO2 } from "@/services/api";
 import { type FeedAnalysisResult, type CO2CalculationResponse } from "@/types/api";
 import CO2ResultsModal from "@/components/CO2ResultsModal";
 import FeedNameInput from "@/components/FeedNameInput";
+import { toast } from "sonner";
 
 // Import estimation constants from config
 
@@ -87,12 +88,14 @@ const analyzeFeedImage = async (
     const result = await analyzeFeed(file, totalShrimps);
 
     if (result.success && result.data) {
+      const resultData = result.data; // Capture data to avoid closure issues
       setFeedPreviews(prev => prev.map((item, idx) =>
         idx === feedIndex ? {
           ...item,
-          analysisResult: result.data,
-          amount: result.data.feed_amount_kg,
-          customFeedName: result.data.feed_name
+          analysisResult: resultData,
+          amount: resultData.feed_amount_kg,
+          customFeedName: resultData.feed_name,
+          isAnalyzing: false
         } : item
       ));
     } else {
@@ -241,6 +244,13 @@ export default function ShrimpFarmCO2Form() {
   const watchedStockingDensity = useWatch({ control: form.control, name: "stockingDensity" });
   const watchedCultureDays = useWatch({ control: form.control, name: "cultureDays" });
 
+  const farmSize = form.watch("farmSize");
+  const stockingDensity = form.watch("stockingDensity");
+  const electricitySources = form.watch("electricitySources");
+  const feedItems = form.watch("feedItems");
+
+  const totalShrimps = currentEstimates?.totalShrimps ?? (farmSize > 0 && stockingDensity > 0 ? Math.round(farmSize * stockingDensity) : 0);
+
   // Load data from localStorage on mount
   useEffect(() => {
     const savedData = localStorage.getItem(STORAGE_KEY);
@@ -300,16 +310,35 @@ export default function ShrimpFarmCO2Form() {
     }
   }, [watchedFarmSize, watchedStockingDensity, watchedCultureDays, isLoaded, form]);
 
+  // Ref to track feed previews for analysis without causing re-renders
+  const feedPreviewsRef = useRef(feedPreviews);
+  feedPreviewsRef.current = feedPreviews;
+
   // Auto-analyze feed images when total shrimps becomes available
   useEffect(() => {
-    if (totalShrimps > 0 && feedPreviews.length > 0) {
-      feedPreviews.forEach((preview, index) => {
+    if (totalShrimps > 0) {
+      const currentPreviews = feedPreviewsRef.current;
+      currentPreviews.forEach((preview, index) => {
         if (preview.file && !preview.analysisResult && !preview.isAnalyzing) {
           analyzeFeedImage(preview.file, totalShrimps, index, setFeedPreviews);
         }
       });
     }
-  }, [totalShrimps, feedPreviews]);
+  }, [totalShrimps]);
+
+  // Also trigger analysis when new images are added (feedPreviews length changes)
+  const feedPreviewsLengthRef = useRef(feedPreviews.length);
+  useEffect(() => {
+    if (feedPreviews.length > feedPreviewsLengthRef.current && totalShrimps > 0) {
+      // New image was added, analyze the last one
+      const lastIndex = feedPreviews.length - 1;
+      const preview = feedPreviews[lastIndex];
+      if (preview?.file && !preview.analysisResult && !preview.isAnalyzing) {
+        analyzeFeedImage(preview.file, totalShrimps, lastIndex, setFeedPreviews);
+      }
+    }
+    feedPreviewsLengthRef.current = feedPreviews.length;
+  }, [feedPreviews.length, totalShrimps]);
 
   // Save data to localStorage whenever form values change (with debounce)
   useEffect(() => {
@@ -421,17 +450,12 @@ export default function ShrimpFarmCO2Form() {
     }
   };
 
-  const farmSize = form.watch("farmSize");
-  const stockingDensity = form.watch("stockingDensity");
-  const electricitySources = form.watch("electricitySources");
-  const feedItems = form.watch("feedItems");
-
-  const totalShrimps = currentEstimates?.totalShrimps ?? (farmSize > 0 && stockingDensity > 0 ? Math.round(farmSize * stockingDensity) : 0);
-
   const onSubmit = async (values: ShrimpFarmFormData) => {
     // Validate that we have at least one feed image
     if (feedPreviews.length === 0 || !feedPreviews[0].file) {
-      setApiError('Please upload at least one feed image before calculating CO₂ emissions.');
+      const errorMsg = 'Please upload at least one feed image before calculating CO₂ emissions.';
+      setApiError(errorMsg);
+      toast.error(errorMsg);
       return;
     }
 
@@ -459,10 +483,14 @@ export default function ShrimpFarmCO2Form() {
         setPreviousResults(result.data);
         setShowResultsModal(true);
       } else {
-        setApiError(result.error || 'Failed to calculate CO₂ emissions');
+        const errorMsg = result.error || 'Failed to calculate CO₂ emissions';
+        setApiError(errorMsg);
+        toast.error(errorMsg);
       }
     } catch (error) {
-      setApiError(error instanceof Error ? error.message : 'An unexpected error occurred');
+      const errorMsg = error instanceof Error ? error.message : 'An unexpected error occurred';
+      setApiError(errorMsg);
+      toast.error(errorMsg);
     } finally {
       setIsLoading(false);
     }
@@ -619,7 +647,14 @@ export default function ShrimpFarmCO2Form() {
 
       <Form {...form}>
         <form
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={form.handleSubmit(onSubmit, (errors) => {
+            // Handle validation errors
+            const errorCount = Object.keys(errors).length;
+            if (errorCount > 0) {
+              toast.error(`Please fix the ${errorCount} error${errorCount > 1 ? 's' : ''} in the form before submitting.`);
+              console.error("Form validation errors:", errors);
+            }
+          })}
           className="space-y-10"
           aria-label="Shrimp Farm CO2 Calculator Form"
           noValidate
@@ -859,7 +894,6 @@ export default function ShrimpFarmCO2Form() {
                             {preview.analysisResult && (
                               <FeedNameInput
                                 feedName={preview.customFeedName || preview.analysisResult.feed_name}
-                                confidenceScore={preview.analysisResult.confidence_score}
                                 onFeedNameChange={(newName) => {
                                   const newPreviews = [...feedPreviews];
                                   newPreviews[index] = { ...newPreviews[index], customFeedName: newName };
