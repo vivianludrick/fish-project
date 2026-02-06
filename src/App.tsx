@@ -1,7 +1,7 @@
 import ShrimpFarmCO2Form from '@/components/ShrimpFarmCO2Form';
 import { ThemeProvider } from '@/components/theme-provider';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { Github } from 'lucide-react';
+import { Github, FileText } from 'lucide-react';
 
 function App() {
   return (
@@ -24,6 +24,13 @@ function App() {
               >
                 <Github className="h-5 w-5" />
                 <span className="sr-only">GitHub</span>
+              </a>
+              <a
+                href="#"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-md hover:bg-muted transition-colors"
+              >
+                <FileText className="h-5 w-5" />
+                <span className="sr-only">Research Paper</span>
               </a>
               <ThemeToggle />
             </div>
