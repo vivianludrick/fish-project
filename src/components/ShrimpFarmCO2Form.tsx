@@ -26,6 +26,49 @@ import { Slider } from "@/components/ui/slider";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 
+// Estimation constants for shrimp farm calculations
+const ESTIMATION_CONSTANTS = {
+  stockingDensity: 40, // shrimp per m² (semi-intensive default)
+  avgHarvestWeightG: 22, // grams per shrimp
+  fcr: 1.5, // Feed Conversion Ratio
+  cultureDays: 120,
+  aerationHoursPerDay: 14,
+  hpPerKgBiomass: 450, // 1 HP per 450 kg shrimp
+  hpToKw: 0.75,
+  electricityOverhead: 0.15, // 15% overhead
+};
+
+// Calculation utilities
+const calculateEstimates = (farmSizeKm2: number) => {
+  const farmSizeM2 = farmSizeKm2 * 1_000_000; // Convert km² to m²
+  
+  // Stocking capacity
+  const stockingCapacity = Math.round(farmSizeM2 * ESTIMATION_CONSTANTS.stockingDensity);
+  
+  // Total shrimps (default to 100% capacity)
+  const totalShrimps = stockingCapacity;
+  
+  // Biomass calculation
+  const biomassKg = (totalShrimps * ESTIMATION_CONSTANTS.avgHarvestWeightG) / 1000;
+  
+  // Total feed required
+  const totalFeedKg = biomassKg * ESTIMATION_CONSTANTS.fcr;
+  
+  // Electricity calculation
+  const requiredHp = biomassKg / ESTIMATION_CONSTANTS.hpPerKgBiomass;
+  const powerKw = requiredHp * ESTIMATION_CONSTANTS.hpToKw;
+  const dailyKwh = powerKw * ESTIMATION_CONSTANTS.aerationHoursPerDay;
+  const totalKwh = dailyKwh * (1 + ESTIMATION_CONSTANTS.electricityOverhead);
+  
+  return {
+    stockingCapacity,
+    totalShrimps,
+    biomassKg,
+    totalFeedKg,
+    dailyKwh: Math.round(totalKwh),
+  };
+};
+
 type FeedItem = {
   id: string;
   url: string;
@@ -85,11 +128,33 @@ type ShrimpFarmFormData = z.infer<typeof shrimpValidationSchema>;
 
 const STORAGE_KEY = 'shrimpFarmFormData';
 
+// Track which fields have been manually modified by the user
+type UserModifiedFields = {
+  shrimpStockingCapacity: boolean;
+  totalShrimps: boolean;
+  feedAmounts: boolean[]; // Track each feed item separately
+  electricityConsumption: boolean[]; // Track each electricity source separately
+};
+
 export default function ShrimpFarmCO2Form() {
   const [feedPreviews, setFeedPreviews] = useState<FeedItem[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isDraggingInitial, setIsDraggingInitial] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState<number | null>(null);
+  
+  // Track which fields have been user-modified (to prevent auto-calculation from overwriting)
+  const [userModifiedFields, setUserModifiedFields] = useState<UserModifiedFields>({
+    shrimpStockingCapacity: false,
+    totalShrimps: false,
+    feedAmounts: [],
+    electricityConsumption: [],
+  });
+  
+  // Store current estimates for distribution logic
+  const [currentEstimates, setCurrentEstimates] = useState<{
+    totalFeedKg: number;
+    totalKwh: number;
+  } | null>(null);
 
   const form = useForm<ShrimpFarmFormData>({
     resolver: zodResolver(shrimpValidationSchema),
@@ -118,12 +183,57 @@ export default function ShrimpFarmCO2Form() {
             url: '' // Blob URLs can't be persisted, will be empty on reload
           })));
         }
+        if (parsed.userModifiedFields) {
+          setUserModifiedFields(parsed.userModifiedFields);
+        }
+        if (parsed.currentEstimates) {
+          setCurrentEstimates(parsed.currentEstimates);
+        }
       } catch (e) {
         console.error('Failed to load saved data:', e);
       }
     }
     setIsLoaded(true);
   }, []);
+
+  // Auto-calculate estimates when farm size changes
+  useEffect(() => {
+    if (!isLoaded) return;
+    
+    const farmSize = form.watch("farmSize");
+    if (farmSize > 0) {
+      const estimates = calculateEstimates(farmSize);
+      setCurrentEstimates({
+        totalFeedKg: estimates.totalFeedKg,
+        totalKwh: estimates.dailyKwh,
+      });
+      
+      // Update fields only if they haven't been user-modified
+      const updates: Partial<ShrimpFarmFormData> = {};
+      
+      if (!userModifiedFields.shrimpStockingCapacity) {
+        updates.shrimpStockingCapacity = estimates.stockingCapacity;
+      }
+      
+      if (!userModifiedFields.totalShrimps) {
+        updates.totalShrimps = estimates.totalShrimps;
+      }
+      
+      // Auto-populate electricity source if not modified
+      const currentSources = form.watch("electricitySources") || [];
+      if (currentSources.length === 1 && !userModifiedFields.electricityConsumption[0]) {
+        updates.electricitySources = [{
+          sourceType: "grid",
+          energyConsumption: estimates.dailyKwh,
+          percentageShare: 100,
+        }];
+      }
+      
+      if (Object.keys(updates).length > 0) {
+        form.reset({ ...form.getValues(), ...updates });
+      }
+    }
+  }, [form.watch("farmSize"), isLoaded]);
 
   // Save data to localStorage whenever form values change
   useEffect(() => {
@@ -137,13 +247,15 @@ export default function ShrimpFarmCO2Form() {
           name: preview.name,
           amount: preview.amount,
           url: '' // Don't save blob URLs
-        }))
+        })),
+        userModifiedFields,
+        currentEstimates
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
     });
 
     return () => subscription.unsubscribe();
-  }, [form.watch, feedPreviews, isLoaded]);
+  }, [form.watch, feedPreviews, isLoaded, userModifiedFields, currentEstimates]);
 
   const clearForm = () => {
     form.reset({
@@ -154,6 +266,13 @@ export default function ShrimpFarmCO2Form() {
       totalShrimps: 0,
     });
     setFeedPreviews([]);
+    setUserModifiedFields({
+      shrimpStockingCapacity: false,
+      totalShrimps: false,
+      feedAmounts: [],
+      electricityConsumption: [],
+    });
+    setCurrentEstimates(null);
     localStorage.removeItem(STORAGE_KEY);
   };
 
@@ -216,8 +335,35 @@ export default function ShrimpFarmCO2Form() {
   }
 
   const addElectricitySource = () => {
-    const newSource = { sourceType: "grid" as const, energyConsumption: 0, percentageShare: 0 };
-    form.setValue("electricitySources", [...(electricitySources || []), newSource]);
+    const currentSources = electricitySources || [];
+    let newEnergyConsumption = 0;
+    let newPercentageShare = 0;
+
+    // Calculate remaining kWh for new source if we have estimates
+    if (currentEstimates) {
+      const currentTotal = currentSources.reduce((sum, source, i) => {
+        // Only count sources that haven't been user-modified
+        if (!userModifiedFields.electricityConsumption[i] && source.energyConsumption) {
+          return sum + source.energyConsumption;
+        }
+        return sum;
+      }, 0);
+
+      const remaining = Math.max(0, currentEstimates.totalKwh - currentTotal);
+      if (remaining > 0) {
+        newEnergyConsumption = Math.round(remaining);
+        // Calculate percentage based on the total estimate
+        newPercentageShare = Math.round((remaining / currentEstimates.totalKwh) * 100);
+      }
+    }
+
+    const newSource = {
+      sourceType: "grid" as const,
+      energyConsumption: newEnergyConsumption,
+      percentageShare: newPercentageShare
+    };
+
+    form.setValue("electricitySources", [...currentSources, newSource]);
   };
 
   const removeElectricitySource = (index: number) => {
@@ -258,10 +404,25 @@ export default function ShrimpFarmCO2Form() {
       url: objectUrl,
       name: file.name
     };
-    setFeedPreviews(newPreviews);
-
+    
     const newFeedItems = [...(feedItems || [])];
     newFeedItems[index] = { ...newFeedItems[index], imageName: file.name };
+    
+    // Calculate and set feed amount based on estimates and distribution logic
+    if (currentEstimates && !userModifiedFields.feedAmounts[index]) {
+      const currentTotal = newFeedItems.reduce((sum, item, i) => {
+        if (i !== index && item.amount) {
+          return sum + item.amount;
+        }
+        return sum;
+      }, 0);
+      
+      const remaining = Math.max(0, currentEstimates.totalFeedKg - currentTotal);
+      newFeedItems[index] = { ...newFeedItems[index], amount: remaining };
+      newPreviews[index] = { ...newPreviews[index], amount: remaining };
+    }
+    
+    setFeedPreviews(newPreviews);
     form.setValue("feedItems", newFeedItems);
   };
 
@@ -273,6 +434,14 @@ export default function ShrimpFarmCO2Form() {
     const newPreviews = [...feedPreviews];
     newPreviews[index] = { ...newPreviews[index], amount };
     setFeedPreviews(newPreviews);
+    
+    // Mark this feed amount as user-modified
+    const newModifiedFields = [...userModifiedFields.feedAmounts];
+    newModifiedFields[index] = true;
+    setUserModifiedFields(prev => ({
+      ...prev,
+      feedAmounts: newModifiedFields
+    }));
   };
 
   const removeFeedImage = (index: number) => {
@@ -347,7 +516,10 @@ export default function ShrimpFarmCO2Form() {
                           type="number"
                           placeholder="Maximum capacity"
                           {...field}
-                          onChange={(e) => field.onChange(parseInt(e.target.value) || 0)}
+                          onChange={(e) => {
+                            field.onChange(parseInt(e.target.value) || 0);
+                            setUserModifiedFields(prev => ({ ...prev, shrimpStockingCapacity: true }));
+                          }}
                         />
                       </FormControl>
                       <FormDescription>
@@ -373,7 +545,10 @@ export default function ShrimpFarmCO2Form() {
                           type="number"
                           placeholder="Current stocked"
                           {...field}
-                          onChange={(e) => field.onChange(parseInt(e.target.value) || 0)}
+                          onChange={(e) => {
+                            field.onChange(parseInt(e.target.value) || 0);
+                            setUserModifiedFields(prev => ({ ...prev, totalShrimps: true }));
+                          }}
                         />
                       </FormControl>
                       <FormDescription>
@@ -657,7 +832,16 @@ export default function ShrimpFarmCO2Form() {
                                 type="number"
                                 placeholder="0"
                                 {...field}
-                                onChange={(e) => field.onChange(parseFloat(e.target.value) || 0)}
+                                onChange={(e) => {
+                                  field.onChange(parseFloat(e.target.value) || 0);
+                                  // Mark this electricity source as user-modified
+                                  const newModifiedFields = [...userModifiedFields.electricityConsumption];
+                                  newModifiedFields[index] = true;
+                                  setUserModifiedFields(prev => ({
+                                    ...prev,
+                                    electricityConsumption: newModifiedFields
+                                  }));
+                                }}
                               />
                             </FormControl>
                             <FormMessage />
